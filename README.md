@@ -63,12 +63,59 @@ character device, **`/dev/apple_modem`**:
 Only one modem is supported; a second one fails to bind with `-EBUSY`. The
 audio interfaces are left unclaimed so `snd-usb-audio` can still bind to them.
 
+## The softmodem daemon
+
+The device is only a line codec; the modem itself runs on the host. The
+`daemon/` directory contains the softmodem that replaces Apple's kext,
+built on **[libv90modem](https://github.com/v9x-labs/libv90modem)**
+(vendored as a git submodule; GPL-2.0, like this project) — a complete
+C99 software modem: V.92/V.90/V.34/V.32bis/V.22bis/V.21 and more, with
+V.42 error control and V.42bis/V.44 compression.
+
+`daemon/softmodem` is a userspace daemon that:
+
+- runs the libv90modem data pump in the originating role on 8 kHz 16-bit
+  linear samples (`v90m_process_linear`) in 10 ms blocks — exactly what the
+  MA034's isochronous endpoints deliver
+- speaks the classical AT command set (`ATD`, `ATH`, `ATZ`, `ATS`, result
+  codes, `+++` escape) over a pseudo terminal, so `pppd` connects to it like
+  to a real serial modem
+- today takes its samples from stdin/stdout (`-a raw`, S16_LE 8000 Hz mono)
+  or silence (`-a null`, the default); wiring it to the MA034's isochronous
+  endpoints (or `snd-usb-audio`) is the remaining piece, together with the
+  command channel for off-hook and ring events
+
+Build and try it:
+
+```sh
+git submodule update --init
+cd daemon && make
+./softmodem -a null        # prints the pty path, e.g. pty: /dev/pts/0
+```
+
+Then, from another terminal (raw mode, like any real DTE):
+
+```sh
+python3 -c "import os,pty;t=pty.openpty();..."
+# or simply: screen /dev/pts/0
+ATI0          -> softmodem 0.1 / OK
+ATD5551234    -> off hook, V.8 negotiation starts; against silence it
+                 times out and reports NO CARRIER, as a real modem would
+```
+
+The verified smoke test against silence: `ATD5551234` runs the full V.8
+calling-side negotiation through libv90modem, gives up, and reports
+`NO CARRIER` — the whole pipeline (AT layer → data pump → result codes)
+works; only the line is missing.
+
 ## Status / limitations
 
 This is **experimental reverse-engineering scaffolding**, not a working
 dial-up modem driver. The command-channel framing (whether the interrupt-in
 bytes are plain AT responses, length-prefixed frames, or something else) has
-not been verified against hardware yet.
+not been verified against hardware yet. The libv90modem calling side is
+validated in simulation and against its own answerer, not yet against a real
+server.
 
 ## Building
 
@@ -107,11 +154,12 @@ group access to `/dev/apple_modem`.
 2. **Control requests** — enumerate vendor requests with `MODEM_CTRL_IOC`
    (`bRequestType 0x40/0xc0`, `wIndex = 0..5`), correlate with USB captures
    of the macOS driver.
-3. **Audio path** — use `snd-usb-audio` or a small libusb tool to capture the
-   isochronous streams and confirm they are raw line samples (mu-law/PCM).
-4. **Data pump** — once the command framing is understood, implement the
-   SM56 modulation on the host (see the historical Motorola SM56 PCI Linux
-   driver from the linmodem era for the DSP architecture).
+3. **Audio path** — confirm the isochronous streams are raw line samples
+   (24-bit, 8 kHz), then feed them to `daemon/softmodem -a raw`.
+4. **Hook and dial** — identify the off-hook request (DTMF can then be
+   synthesized in the transmit stream) and the ring event; wire both into
+   the daemon.
+5. **Data pump** — already here: libv90modem (see *The softmodem daemon*).
 
 ## References
 
