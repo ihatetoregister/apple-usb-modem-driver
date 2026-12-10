@@ -32,10 +32,11 @@ Consequences for a Linux driver:
 
 - There are **no bulk endpoints**, so a `ttyUSB`/`ttyACM` serial passthrough
   cannot work; AT-style writes have no endpoint to go to.
-- A *fully functional* driver means reimplementing the SM56 data pump on the
-  host. That is a substantial reverse-engineering project beyond the scope of
-  this driver; this repository provides the foundation and instrumentation for
-  that work.
+- The data pump runs on the host. This project replaces Apple's kext with
+  **libv90modem** (see [The softmodem daemon](#the-softmodem-daemon)) — that
+  part is no longer a research problem. What is still unknown is the
+  device's own **command-channel protocol** (off-hook, dial events, ring)
+  spoken on interface 0.
 
 ## What this driver does today
 
@@ -85,19 +86,20 @@ V.42 error control and V.42bis/V.44 compression.
   endpoints (or `snd-usb-audio`) is the remaining piece, together with the
   command channel for off-hook and ring events
 
-Build and try it:
+Build it as shown in [Building](#building); then run:
 
 ```sh
-git submodule update --init
-cd daemon && make
 ./softmodem -a null        # prints the pty path, e.g. pty: /dev/pts/0
 ```
 
-Then, from another terminal (raw mode, like any real DTE):
+Then, from another terminal, with the DTE in raw mode as any real modem
+client (`pppd`, `screen`, `minicom` all do this):
 
 ```sh
-python3 -c "import os,pty;t=pty.openpty();..."
-# or simply: screen /dev/pts/0
+screen /dev/pts/0          # or: minicom -D /dev/pts/0
+```
+
+```
 ATI0          -> softmodem 0.1 / OK
 ATD5551234    -> off hook, V.8 negotiation starts; against silence it
                  times out and reports NO CARRIER, as a real modem would
@@ -110,14 +112,29 @@ works; only the line is missing.
 
 ## Status / limitations
 
-This is **experimental reverse-engineering scaffolding**, not a working
-dial-up modem driver. The command-channel framing (whether the interrupt-in
-bytes are plain AT responses, length-prefixed frames, or something else) has
-not been verified against hardware yet. The libv90modem calling side is
-validated in simulation and against its own answerer, not yet against a real
-server.
+This is **experimental reverse-engineering scaffolding**, not yet a working
+dial-up modem driver. Where things stand:
+
+- **Working:** the kernel module binds the command/status interface and
+  streams it to `/dev/apple_modem` (compiled against Linux 6.12, clean
+  `checkpatch.pl`); the daemon builds and runs the AT layer with the full
+  libv90modem calling-side negotiation, validated end-to-end against
+  silence (see the smoke test above).
+- **Missing for a real call:** an audio source for the daemon wired to the
+  MA034's isochronous endpoints (or `snd-usb-audio`), and the command
+  channel's off-hook/dial/ring protocol — the framing of the interrupt-in
+  stream and the vendor control requests has not been verified against
+  hardware yet.
+- libv90modem's calling side is validated in simulation and against its own
+  answerer, not yet against a real server.
 
 ## Building
+
+The repository has two buildable parts: the kernel module (command/status
+channel, `/dev/apple_modem`) and the userspace softmodem daemon (the modem
+itself).
+
+### Kernel module
 
 Against the running kernel (requires kernel headers):
 
@@ -145,6 +162,16 @@ cat /dev/apple_modem | xxd    # watch the status stream
 
 Copy `99-apple-usb-modem.rules` to `/etc/udev/rules.d/` to give the `dialout`
 group access to `/dev/apple_modem`.
+
+### Softmodem daemon
+
+```sh
+git submodule update --init
+cd daemon && make
+./softmodem -a null        # prints the pty path
+```
+
+See [The softmodem daemon](#the-softmodem-daemon) for usage.
 
 ## Reverse-engineering roadmap
 
