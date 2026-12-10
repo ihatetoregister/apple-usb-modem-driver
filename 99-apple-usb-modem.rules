@@ -1,0 +1,2 @@
+# /dev/apple_modem: dialout group access
+SUBSYSTEM=="misc", KERNEL=="apple_modem", MODE="0660", GROUP="dialout"
